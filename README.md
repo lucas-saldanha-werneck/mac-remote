@@ -75,6 +75,8 @@ In Claude Code:
 /plugin install mac-remote@lucas-tools
 ```
 
+Skill only (any agent): `npx skills add lucas-saldanha-werneck/mac-remote`
+
 Then, once, in a terminal or by asking Claude:
 
 ```
