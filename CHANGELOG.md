@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-06
+- Shorter skill, same behaviour: SKILL.md went from 8,434 to about 5,600 characters. The Purpose, Instructions summary, Prerequisites, Limitations, Troubleshooting and Examples sections repeated the flow and safety rules and are gone, along with internals the model does not need to act. Every safety rule and gate is unchanged.
+
 ## [0.4.10] - 2026-11-21
 - `popup-vigia`: an empty `UNLOCK-FAILED` lock (the round was killed between creating and writing the file, 20/11) never expired and kept the watcher stopped for about 19 h. An empty or unreadable message now counts as a transient lock ("unknown"), with the same 15-minute expiry and daily cap. A refused password still never expires.
 - The lock is written atomically (temp file + rename) and the round log line is written first, so the lock is never empty.
