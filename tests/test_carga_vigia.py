@@ -256,6 +256,45 @@ class Registro(Base):
             self.assertIn(k, m)
         self.assertEqual(len(m['load']), 3)
         self.assertLessEqual(len(m['cpu_top']), 5)
+        for k in ('cpu_pct', 'mem_used_mb', 'mem_total_mb', 'mem_pressure', 'mem_free_pct', 'mem_compressed_mb'):
+            self.assertIn(k, m)
+        self.assertGreater(m['mem_total_mb'], 0)
+        self.assertGreater(m['mem_used_mb'], 0)
+
+    def test_memory_numbers_like_activity_monitor(self):
+        vm = ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:  3749.\n'
+              'Pages speculative:  5748.\nPages wired down:  179693.\nPages purgeable:  100.\n'
+              'Anonymous pages:  96172.\nPages occupied by compressor:  158253.\n')
+        sysctl = '8589934592\n30\n2\ntotal = 5120,00M  used = 3670,19M  free = 1449,81M  (encrypted)\n'
+        m = cv.parse_memoria(vm, sysctl)
+        self.assertEqual(m['total_mb'], 8192)
+        self.assertEqual((m['free_pct'], m['pressure']), (30, 2))
+        self.assertEqual(m['app_mb'], round((96172 - 100) * 16384 / 1048576))
+        self.assertEqual(m['used_mb'], m['app_mb'] + m['wired_mb'] + m['compressed_mb'])
+        self.assertEqual((m['swap_used_mb'], m['swap_total_mb']), (3670, 5120))
+        self.assertEqual(m['free_mb'], round((3749 + 5748) * 16384 / 1048576))
+
+    def test_memory_survives_empty_input(self):
+        m = cv.parse_memoria('', '')
+        self.assertEqual((m['used_mb'], m['swap_total_mb']), (0, 0))
+        self.assertIsNone(m['pressure'])
+
+    def test_cpu_percent_from_ticks(self):
+        self.assertEqual(cv.cpu_pct([100, 50, 800, 0], [160, 90, 900, 0]), 50.0)
+        self.assertEqual(cv.cpu_pct([2 ** 32 - 10, 0, 0, 0], [10, 0, 20, 0]), 50.0)   # 32-bit wrap
+        self.assertIsNone(cv.cpu_pct(None, [1, 2, 3, 4]))
+        self.assertIsNone(cv.cpu_pct([1, 2, 3, 4], [1, 2, 3, 4]))
+
+    def test_cpu_total_needs_a_recent_baseline(self):
+        with mock.patch.object(cv, 'cpu_ticks', side_effect=[[0, 0, 0, 0], [30, 10, 60, 0], [60, 20, 120, 0]]):
+            self.assertIsNone(cv.cpu_total(1000))           # first run
+            self.assertEqual(cv.cpu_total(1060), 40.0)
+            self.assertIsNone(cv.cpu_total(5000))           # gap over 10 min
+
+    def test_real_cpu_ticks(self):
+        t = cv.cpu_ticks()
+        self.assertEqual(len(t), 4)
+        self.assertGreater(sum(t), 0)
 
 
 class Hook(Base):
