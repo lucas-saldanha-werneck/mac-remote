@@ -3,7 +3,8 @@
 Run it every 60 s from launchd (see README). Python 3 standard library only.
 
 Each run (a "measurement") appends one line to ~/Library/Logs/carga-vigia/carga.jsonl: time, load 1/5/15,
-free memory, swap used/total, and the 5 apps with most CPU and the 5 with most memory. Lines older than
+total CPU % since the last run (cpu_pct), memory used like Activity Monitor (mem_used_mb = app + wired + compressed,
+and each part), memory pressure (mem_pressure 1/2/4, mem_free_pct), free memory, swap used/total, and the 5 apps with most CPU and the 5 with most memory. Lines older than
 7 days are dropped.
 
 "Heavy Mac" state: load1 above LOAD_ON (40) for SAMPLES (3) measurements in a row creates
@@ -172,27 +173,100 @@ def top(apps, key, n=5):
     return [{"app": k, "cpu": round(v["cpu"], 1), "mb": round(v["mb"]), "n": v["n"]} for k, v in items]
 
 
-def memoria():
-    """(free MB, swap used MB, swap total MB). Free = free + speculative pages from vm_stat."""
-    vm = sh(["/usr/bin/vm_stat"])
+def _mb(text):
+    """'5120.00' or '5120,00' (the decimal comma of some locales) -> 5120.0."""
+    return float(text.replace(",", "."))
+
+
+def parse_memoria(vm, sysctl):
+    """vm_stat text + `sysctl -n hw.memsize kern.memorystatus_level kern.memorystatus_vm_pressure_level
+    vm.swapusage` text -> dict of memory numbers (MB unless said otherwise).
+
+    used_mb = app + wired + compressed, the same sum Activity Monitor calls "Memory Used":
+      app = anonymous pages - purgeable pages, wired = wired down, compressed = pages occupied by compressor.
+    free_pct = kern.memorystatus_level, the "System-wide memory free percentage" that `memory_pressure` prints.
+    pressure = kern.memorystatus_vm_pressure_level: 1 normal (green), 2 warning (yellow), 4 critical (red)."""
     ps = re.search(r"page size of (\d+) bytes", vm)
     page = int(ps.group(1)) if ps else 16384
-    pages = 0
-    for k in ("Pages free", "Pages speculative"):
-        m = re.search(k + r":\s+(\d+)", vm)
-        pages += int(m.group(1)) if m else 0
-    sw = sh(["/usr/sbin/sysctl", "-n", "vm.swapusage"])
-    t = re.search(r"total = ([\d.]+)M", sw)
-    u = re.search(r"used = ([\d.]+)M", sw)
-    return (round(pages * page / 1048576), round(float(u.group(1))) if u else 0, round(float(t.group(1))) if t else 0)
+
+    def pages(k):
+        m = re.search(re.escape(k) + r":\s+(\d+)", vm)
+        return int(m.group(1)) if m else 0
+
+    def mb(n):
+        return round(n * page / 1048576)
+    lines = [l.strip() for l in sysctl.splitlines() if l.strip()]
+    nums = [int(l) if l.isdigit() else None for l in lines[:3]] + [None] * 3
+    sw = " ".join(lines[3:])
+    t = re.search(r"total = ([\d.,]+)M", sw)
+    u = re.search(r"used = ([\d.,]+)M", sw)
+    app, wired, comp = mb(max(0, pages("Anonymous pages") - pages("Pages purgeable"))), mb(pages("Pages wired down")), \
+        mb(pages("Pages occupied by compressor"))
+    return {"free_mb": mb(pages("Pages free") + pages("Pages speculative")),
+            "total_mb": round(nums[0] / 1048576) if nums[0] else None,
+            "free_pct": nums[1], "pressure": nums[2],
+            "used_mb": app + wired + comp, "app_mb": app, "wired_mb": wired, "compressed_mb": comp,
+            "swap_used_mb": round(_mb(u.group(1))) if u else 0, "swap_total_mb": round(_mb(t.group(1))) if t else 0}
+
+
+def memoria():
+    """Memory numbers from one vm_stat and one sysctl call (see parse_memoria)."""
+    return parse_memoria(sh(["/usr/bin/vm_stat"]),
+                         sh(["/usr/sbin/sysctl", "-n", "hw.memsize", "kern.memorystatus_level",
+                             "kern.memorystatus_vm_pressure_level", "vm.swapusage"]))
+
+
+def cpu_ticks():
+    """Whole-Mac CPU ticks since boot [user, system, idle, nice] from the Mach host_statistics call
+    (HOST_CPU_LOAD_INFO), or None when it is not available. Costs microseconds, starts no process."""
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        lib.mach_host_self.restype = ctypes.c_uint
+        arr, count = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
+        if lib.host_statistics(lib.mach_host_self(), 3, arr, ctypes.byref(count)) != 0:
+            return None
+        return list(arr)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def cpu_pct(prev, cur):
+    """Whole-Mac CPU busy % between two cpu_ticks() readings (100 = every core busy). None if unusable.
+    The counters are 32-bit and may wrap."""
+    if not prev or not cur or len(prev) != 4 or len(cur) != 4:
+        return None
+    d = [(c - p) % 2 ** 32 for p, c in zip(prev, cur)]
+    total = sum(d)
+    if total <= 0:
+        return None
+    return round(100.0 * (d[0] + d[1] + d[3]) / total, 1)
+
+
+def cpu_total(now):
+    """CPU busy % since the last measurement (ticks kept in the state folder). The first run, or a gap over
+    10 min, has no fair baseline: None."""
+    cur, path = cpu_ticks(), ST + "/cpu_ticks.json"
+    if cur is None:
+        return None
+    prev = load_json(path, {})
+    save_json(path, {"ts": now, "ticks": cur})
+    if not prev.get("ticks") or not 0 < now - prev.get("ts", 0) <= 600:
+        return None
+    return cpu_pct(prev["ticks"], cur)
 
 
 def coleta():
+    now = int(time.time())
     load = os.getloadavg()
-    free, sw_u, sw_t = memoria()
+    mem = memoria()
     apps = agrupa(parse_ps(sh(["/bin/ps", "-axo", "pcpu=,rss=,comm="])))
-    return {"ts": int(time.time()), "t": stamp(), "load": [round(x, 2) for x in load], "mem_free_mb": free,
-            "swap_used_mb": sw_u, "swap_total_mb": sw_t, "cpu_top": top(apps, "cpu"), "mem_top": top(apps, "mb")}
+    return {"ts": now, "t": stamp(now), "load": [round(x, 2) for x in load], "cpu_pct": cpu_total(now),
+            "mem_free_mb": mem["free_mb"], "mem_total_mb": mem["total_mb"], "mem_used_mb": mem["used_mb"],
+            "mem_app_mb": mem["app_mb"], "mem_wired_mb": mem["wired_mb"], "mem_compressed_mb": mem["compressed_mb"],
+            "mem_free_pct": mem["free_pct"], "mem_pressure": mem["pressure"],
+            "swap_used_mb": mem["swap_used_mb"], "swap_total_mb": mem["swap_total_mb"],
+            "cpu_top": top(apps, "cpu"), "mem_top": top(apps, "mb")}
 
 
 # ---------- state machine ----------
@@ -353,7 +427,9 @@ def cmd_status():
         with open(LOGDIR + "/carga.jsonl") as f:
             last = f.readlines()[-1]
         m = json.loads(last)
-        print("last: %s load %s free %s MB swap %s/%s MB" % (m["t"], m["load"], m["mem_free_mb"], m["swap_used_mb"], m["swap_total_mb"]))
+        print("last: %s load %s cpu %s%% used %s MB pressure %s free %s MB swap %s/%s MB" % (
+            m["t"], m["load"], m.get("cpu_pct"), m.get("mem_used_mb"), m.get("mem_pressure"), m["mem_free_mb"],
+            m["swap_used_mb"], m["swap_total_mb"]))
     except (OSError, IndexError, ValueError):
         print("no measurement yet")
     if os.path.exists(p):

@@ -192,8 +192,10 @@ permission popup while reading it).
 ## carga-vigia: warn when the Mac is heavy, and stop piling on
 
 `bin/carga-vigia` is an optional watcher (Python standard library only). Every 60 s (from launchd) it
-appends one line to `~/Library/Logs/carga-vigia/carga.jsonl`: time, load 1/5/15, free memory, swap used/total,
-and the 5 apps using most CPU and the 5 using most memory (7 days are kept). Processes of one app are summed
+appends one line to `~/Library/Logs/carga-vigia/carga.jsonl`: time, load 1/5/15, total CPU % since the last
+measurement (`cpu_pct`, from the Mach CPU tick counters), memory used like Activity Monitor (`mem_used_mb` = app +
+wired + compressed, with each part), memory pressure (`mem_pressure`: 1 normal, 2 warning, 4 critical, and
+`mem_free_pct`, the free percentage `memory_pressure` prints), free memory, swap used/total, and the 5 apps using most CPU and the 5 using most memory (7 days are kept). Processes of one app are summed
 (`Dropbox` + `DropboxFileProvider` = "Dropbox"). `fileproviderd` and `FPCKService` are counted as Dropbox
 only when, in the same measurement, Dropbox uses at least 30% CPU and that daemon at least 10%; otherwise
 they stay separate, so you can see who really weighs.

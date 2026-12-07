@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-07
+- `carga-vigia` records total CPU and honest memory numbers in each line of `carga.jsonl`:
+  `cpu_pct` (whole-Mac busy % since the last measurement, from the Mach `host_statistics` CPU ticks, no extra process),
+  `mem_used_mb` = app + wired + compressed like Activity Monitor's "Memory Used" (`mem_app_mb`, `mem_wired_mb`,
+  `mem_compressed_mb`), `mem_total_mb`, `mem_pressure` (1 normal, 2 warning, 4 critical) and `mem_free_pct`
+  (the free percentage `memory_pressure` prints). Free memory alone stays near zero on macOS and said little.
+- Swap is read right when the locale uses a decimal comma (`5120,00M`).
+- `carga-vigia status` shows CPU, memory used and pressure.
+
 ## [0.5.0] - 2026-12-06
 - Shorter skill, same behaviour: SKILL.md went from 8,434 to about 5,600 characters. The Purpose, Instructions summary, Prerequisites, Limitations, Troubleshooting and Examples sections repeated the flow and safety rules and are gone, along with internals the model does not need to act. Every safety rule and gate is unchanged.
 
