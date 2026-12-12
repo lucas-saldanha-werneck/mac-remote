@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-12
+- `popup-vigia`: an unlock that stopped while typing the password ("it was not submitted") left an `UNLOCK-FAILED` lock that never expired, so the watcher stayed stopped for 18 days and sent the same reminder every 6 h. Since the password never reached the lock screen there is no lockout risk: this failure is now transient ("password not submitted"), like a connection drop, and expires after 15 minutes (same daily cap). A refused or wrong password still never expires.
+- A transient unlock failure no longer sends a notice (it is logged and retried); a hard one still does, right away.
+- The "I stopped watching" reminder goes out only when a lock is older than 24 h, and at most once a day (it was every 6 h from the first minute).
+
 ## [0.6.0] - 2026-12-07
 - `carga-vigia` records total CPU and honest memory numbers in each line of `carga.jsonl`:
   `cpu_pct` (whole-Mac busy % since the last measurement, from the Mach `host_statistics` CPU ticks, no extra process),

@@ -101,6 +101,8 @@ DONOS = ("UserNotificationCenter", "CoreServicesUIAgent", "universalAccessAuthWa
 AFIRMATIVOS = ("allow", "ok")                           # the button I click (its pair is "Don't Allow" or "Deny")
 TRAVA_VENCE = 15 * 60   # VNC connection drop: try again after 15 min
 TRAVA_MAX_DIA = 3       # and at most 3 times a day
+TRAVA_AVISO_APOS = 24 * 3600   # remind about a lock only once it is older than this (s)
+TRAVA_AVISO_CADA = 24 * 3600   # and at most once per this (s)
 # Block rule (never loosen). A window is never clicked if EITHER:
 #  (a) a button-row line has a forbidden word: the line must be in the lower half of the window and hold a
 #      button-like word (or be a short line), or any line with the token "cancel" (the Keychain popup's row
@@ -747,13 +749,17 @@ def mata_cao(cao):
 
 
 def trava_transitoria(msg):
-    """Kind of a transient UNLOCK-FAILED lock ("connection drop" or "timeout"), or None if it must stay locked.
-    An empty message (lock written half-way, e.g. the round was killed) is "unknown" and also expires.
-    A refused password never expires."""
-    if "refused" in msg:
+    """Kind of a transient UNLOCK-FAILED lock, or None if it must stay locked.
+    Transient: "connection drop", "timeout", "password not submitted" (the unlock stopped before Return,
+    so no wrong password reached the lock screen: no lockout risk) and "unknown" (empty message: lock
+    written half-way, e.g. the round was killed). A refused password, or one typed and not accepted
+    ("wrong password?"), never expires."""
+    if "refused" in msg or "wrong password" in msg:
         return None
     if not msg.strip():
         return "unknown"
+    if "was not submitted" in msg or "password not submitted" in msg or "password not typed" in msg:
+        return "password not submitted"
     if "connect/login failed" in msg:
         return "connection drop"
     if "timeout of" in msg and "exceeded" in msg:
@@ -803,8 +809,12 @@ def rodada():
             rodada_log("UNLOCK-FAILED lock expired (%s, %d min); trying again (%d/%d today)"
                        % (tipo, idade // 60, venc[hoje], TRAVA_MAX_DIA))
     for trava in ("UNLOCK-FAILED", "RELOCK-FAILED"):
-        if os.path.exists("%s/%s" % (ST, trava)):
-            avisa("trava", monta("trava", motivo=MSGS["trava-" + trava][idioma()]), cada=6 * 3600)
+        p = "%s/%s" % (ST, trava)
+        if os.path.exists(p):
+            # The notice of the failure itself went out when it happened; the reminder only for a lock
+            # that is still there after TRAVA_AVISO_APOS, and at most once per TRAVA_AVISO_CADA.
+            if time.time() - mtime(p) >= TRAVA_AVISO_APOS:
+                avisa("trava", monta("trava", motivo=MSGS["trava-" + trava][idioma()]), cada=TRAVA_AVISO_CADA)
             return
     if not os.access(MR, os.X_OK):
         avisa("mr", monta("mr", mr=MR), cada=6 * 3600)
@@ -839,7 +849,11 @@ def rodada():
                 motivo = (err.strip() or out.strip())[:300] or "unlock failed (rc=%s, no output)" % rc
                 rodada_log("could NOT unlock: %s" % motivo[:200])
                 grava_trava("UNLOCK-FAILED", "%s %s\n" % (stamp(), motivo))
-                avisa("unlock", monta("unlock", n=presos), cada=0)
+                if trava_transitoria(motivo) is None:
+                    avisa("unlock", monta("unlock", n=presos), cada=0)
+                else:                                # expires by itself in TRAVA_VENCE s: log only, no notice
+                    rodada_log("transient unlock failure (%s): no notice, retrying in %d min"
+                               % (trava_transitoria(motivo), TRAVA_VENCE // 60))
                 return
             desbloqueei = True
             time.sleep(2.0)
