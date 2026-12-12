@@ -4,7 +4,7 @@ Pillow, and the mac-remote calls are replaced by fakes. OCR tests need `tesserac
 tesseract) and are skipped without it, unless CI=true (then a missing tesseract is a failure).
 
 Run: python3 tests/test_popup_vigia.py"""
-import importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, unittest
+import importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, time, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -189,6 +189,55 @@ class UnlockLock(unittest.TestCase):
         self.assertEqual(pv.trava_transitoria(""), "unknown")
         self.assertEqual(pv.trava_transitoria("  \n"), "unknown")
         self.assertIsNone(pv.trava_transitoria("login refused"))
+
+    def test_password_not_submitted_expires(self):
+        # Real lock of 24/11 that kept the watcher stopped for 18 days.
+        msg = ("2026-11-24 06:37:47 mac-remote: heavy Mac (load 77)\nmac-remote: unlock failed: stop requested "
+               "while typing the password; it was not submitted (screen locked: yes).")
+        self.assertEqual(pv.trava_transitoria(msg), "password not submitted")
+        self.assertEqual(pv.trava_transitoria("stopped before unlocking (lease); password not typed"),
+                         "password not submitted")
+
+    def test_wrong_password_stays_locked(self):
+        self.assertIsNone(pv.trava_transitoria(
+            "unlock failed: typed the password twice but the screen is still locked (wrong password? ...)"))
+        self.assertIsNone(pv.trava_transitoria("VNC login refused; it was not submitted"))
+
+    def _round_with_lock(self, conteudo, idade):
+        d = tempfile.mkdtemp()
+        old = pv.ST
+        pv.ST = d
+        try:
+            uf = d + "/UNLOCK-FAILED"
+            with open(uf, "w") as f:
+                f.write(conteudo)
+            t = time.time() - idade
+            os.utime(uf, (t, t))
+            with mock.patch.object(pv, 'avisa') as av, mock.patch.object(pv, 'tela_bloqueada', return_value=False), \
+                 mock.patch.object(pv, 'janelas', return_value=[]), mock.patch.object(pv, 'MR', sys.executable), \
+                 mock.patch.object(pv.signal, 'alarm'), mock.patch.object(pv, 'load_json', side_effect=lambda p, d: d):
+                pv.rodada()
+            return os.path.exists(uf), [c.args[0] for c in av.call_args_list]
+        finally:
+            pv.ST = old
+            shutil.rmtree(d)
+
+    def test_round_expires_not_submitted_lock_after_15_min(self):
+        existe, avisos = self._round_with_lock("x unlock failed: stop requested while typing the password; "
+                                               "it was not submitted (screen locked: yes)\n", 16 * 60)
+        self.assertFalse(existe)
+        self.assertNotIn("trava", avisos)
+
+    def test_round_hard_lock_no_reminder_before_24h(self):
+        existe, avisos = self._round_with_lock("x VNC login refused\n", 23 * 3600)
+        self.assertTrue(existe)
+        self.assertEqual(avisos, [])
+
+    def test_round_hard_lock_reminds_once_a_day_after_24h(self):
+        existe, avisos = self._round_with_lock("x VNC login refused\n", 25 * 3600)
+        self.assertTrue(existe)
+        self.assertEqual(avisos, ["trava"])
+        self.assertEqual(pv.TRAVA_AVISO_CADA, 24 * 3600)
 
     def test_grava_trava_atomic_never_empty(self):
         d = tempfile.mkdtemp()

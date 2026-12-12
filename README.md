@@ -189,6 +189,11 @@ command must print to count as delivered), `LANG` (`en` or `pt`: language of the
 `sync-config` (copies the mac-remote config out of a synced folder, so launchd does not trigger a
 permission popup while reading it).
 
+When an unlock fails, the watcher stops. A connection drop, a timeout, or an unlock stopped before the
+password was submitted retries by itself after 15 min (at most 3 times a day). A refused or wrong password
+stays stopped until `popup-vigia reset`, with one notice when it happens and a reminder at most once a day
+after the first 24 h.
+
 ## carga-vigia: warn when the Mac is heavy, and stop piling on
 
 `bin/carga-vigia` is an optional watcher (Python standard library only). Every 60 s (from launchd) it
